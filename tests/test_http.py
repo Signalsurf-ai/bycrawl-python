@@ -173,7 +173,9 @@ class TestSyncTransport:
     @respx.mock(base_url="https://api.bycrawl.com")
     def test_invalid_json_response(self, respx_mock: respx.Router):
         respx_mock.get("/test").mock(
-            return_value=httpx.Response(200, text="not json", headers={"content-type": "text/plain"})
+            return_value=httpx.Response(
+                200, text="not json", headers={"content-type": "text/plain"}
+            )
         )
         transport = SyncTransport(api_key="sk_byc_test", max_retries=0)
         with pytest.raises(APIError, match="Invalid JSON"):
