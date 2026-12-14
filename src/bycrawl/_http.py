@@ -10,10 +10,11 @@ Provides SyncTransport and AsyncTransport that wrap httpx clients with:
 
 from __future__ import annotations
 
-import json as _json
 import random
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -36,6 +37,14 @@ DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_RETRIES = 2
 SDK_VERSION = "0.6.0"
 
+_READ_METHODS = {"GET", "HEAD"}
+_MAX_DELAY = 8.0
+_CREDIT_HEADERS = ("x-credit-cost", "x-credit-request-id", "x-credit-refund-status")
+_LIMIT_REASONS = {
+    "Credit limit exceeded.": "account",
+    "API key credit limit reached.": "key",
+    "Rate limit exceeded.": "rate",
+}
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
@@ -51,7 +60,7 @@ def _make_headers(api_key: str) -> dict[str, str]:
     }
 
 
-def _backoff_delay(attempt: int, base: float = 0.5, max_delay: float = 8.0) -> float:
+def _backoff_delay(attempt: int, base: float = 0.5, max_delay: float = _MAX_DELAY) -> float:
     """Exponential backoff with full jitter."""
     delay = min(base * (2**attempt), max_delay)
     return random.uniform(0, delay)  # noqa: S311
@@ -66,36 +75,108 @@ class ResponseWrapper:
     headers: dict[str, str] = field(default_factory=dict)
 
 
-def _raise_for_status(response: httpx.Response) -> None:
-    """Map HTTP error responses to typed exceptions."""
-    if response.is_success:
-        return
+def _retry_after(raw: str | None) -> float | None:
+    """Parse delay seconds or an HTTP date without trusting arbitrary floats."""
+    if not raw:
+        return None
+    value = raw.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value) if len(value) <= 10 else None
+    try:
+        end = parsedate_to_datetime(value)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        return max(0.0, (end - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
 
+
+def _error(response: httpx.Response) -> APIError:
+    """Preserve the error type even if the body or rate-limit hints are malformed."""
     status = response.status_code
     try:
-        body = response.json()
-        message = body.get("error", response.reason_phrase or "Unknown error")
-    except Exception:
-        body = None
-        message = response.reason_phrase or f"HTTP {status}"
-
-    if status == 401:
-        raise AuthenticationError(message, body=body)
-    if status == 403:
-        raise PermissionError(message, body=body)
-    if status == 404:
-        raise NotFoundError(message, body=body)
+        decoded = response.json()
+    except (ValueError, RecursionError):
+        decoded = None
+    body = decoded if isinstance(decoded, dict) else None
+    detail = (body or {}).get("detail")
+    error = (body or {}).get("error")
+    message = error if isinstance(error, str) and error else detail
     if status == 429:
-        retry_after = response.headers.get("retry-after")
-        raise RateLimitError(
-            message,
-            retry_after=float(retry_after) if retry_after else None,
-            body=body,
-        )
+        # Gateways can include both a generic error and a specific detail.
+        # A credit refusal in either field always stops automatic retries.
+        for value in (detail, error):
+            if isinstance(value, str) and _LIMIT_REASONS.get(value) in ("account", "key"):
+                message = value
+                break
+    if not isinstance(message, str) or not message:
+        message = response.reason_phrase or f"HTTP {status}"
+    headers = response.headers
+    common: dict[str, Any] = {
+        "body": body,
+        "refund_unconfirmed": headers.get("x-credit-refund-status", "").lower() == "unconfirmed",
+        "retry_after": _retry_after(headers.get("retry-after")),
+    }
+    if status == 401:
+        return AuthenticationError(message, **common)
+    if status == 403:
+        return PermissionError(message, **common)
+    if status == 404:
+        return NotFoundError(message, **common)
+    if status == 429:
+        reason = "unknown"
+        if not any(header in headers for header in _CREDIT_HEADERS):
+            reason = _LIMIT_REASONS.get(message, "unknown")
+        if reason in ("account", "key"):
+            common["retry_after"] = None
+        return RateLimitError(message, reason=reason, **common)
     if 500 <= status < 600:
-        raise ServerError(message, status_code=status, body=body)
+        return ServerError(message, status_code=status, **common)
+    return APIError(message, status_code=status, **common)
 
-    raise APIError(message, status_code=status, body=body)
+
+def _raise_for_status(response: httpx.Response) -> None:
+    if not response.is_success:
+        raise _error(response)
+
+
+def _response_delay(
+    method: str, response: httpx.Response, attempt: int, max_retries: int
+) -> float | None:
+    """Return on success, delay an eligible read or raise the original typed error."""
+    if response.is_success:
+        return None
+    error = _error(response)
+    if (
+        method.upper() not in _READ_METHODS
+        or attempt >= max_retries
+        or response.status_code not in _RETRYABLE_STATUS_CODES
+        or any(key in response.headers for key in _CREDIT_HEADERS)
+    ):
+        raise error
+    if isinstance(error, RateLimitError):
+        if error.reason in ("account", "key"):
+            raise error
+        if error.reason == "unknown" and error.retry_after is None:
+            raise error
+    # Leave long waits to the caller. Never truncate a delay and retry early.
+    if "retry-after" in response.headers and (
+        error.retry_after is None or error.retry_after > _MAX_DELAY
+    ):
+        raise error
+    return max(_backoff_delay(attempt), error.retry_after or 0.0)
+
+
+def _wrap_success(response: httpx.Response) -> ResponseWrapper:
+    try:
+        data = response.json()
+    except (ValueError, RecursionError) as exc:
+        raise APIError("Invalid JSON response", status_code=502) from exc
+    return ResponseWrapper(
+        status_code=response.status_code,
+        data=data,
+        headers=dict(response.headers),
+    )
 
 
 class SyncTransport:
@@ -110,6 +191,8 @@ class SyncTransport:
         max_retries: int = DEFAULT_MAX_RETRIES,
         http_client: httpx.Client | None = None,
     ) -> None:
+        if max_retries < 0:
+            raise ValueError("max_retries must be nonnegative")
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._max_retries = max_retries
@@ -132,11 +215,8 @@ class SyncTransport:
         if params:
             params = {k: v for k, v in params.items() if v is not None}
 
-        last_exc: Exception | None = None
-
         for attempt in range(self._max_retries + 1):
             try:
-                logger.debug("Request {} {} attempt={}", method, path, attempt)
                 response = self._client.request(
                     method,
                     path,
@@ -144,63 +224,25 @@ class SyncTransport:
                     json=json,
                     headers=headers,
                 )
-
-                if response.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
-                    delay = _backoff_delay(attempt)
-                    if response.status_code == 429:
-                        retry_after = response.headers.get("retry-after")
-                        if retry_after:
-                            delay = max(delay, float(retry_after))
-                    logger.warning(
-                        "Retrying {} {} status={} delay={:.2f}s",
-                        method, path, response.status_code, delay,
-                    )
-                    time.sleep(delay)
-                    continue
-
-                _raise_for_status(response)
-
-                try:
-                    data = response.json()
-                except _json.JSONDecodeError as exc:
-                    raise APIError(
-                        "Invalid JSON response", status_code=502
-                    ) from exc
-
-                return ResponseWrapper(
-                    status_code=response.status_code,
-                    data=data,
-                    headers=dict(response.headers),
-                )
-
-            except (AuthenticationError, PermissionError, NotFoundError, RateLimitError,
-                    ServerError, APIError):
-                raise
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                last_exc = exc
-                if attempt < self._max_retries:
-                    delay = _backoff_delay(attempt)
-                    logger.warning("Connection error, retrying in {:.2f}s: {}", delay, exc)
-                    time.sleep(delay)
-                    continue
-                logger.error("Connection failed after {} retries: {}", self._max_retries, exc)
-                raise ConnectionError(str(exc)) from exc
+                if method.upper() not in _READ_METHODS or attempt >= self._max_retries:
+                    raise ConnectionError("Could not connect to ByCrawl") from exc
+                delay = _backoff_delay(attempt)
             except httpx.TimeoutException as exc:
-                last_exc = exc
-                if attempt < self._max_retries:
-                    delay = _backoff_delay(attempt)
-                    logger.warning("Timeout, retrying in {:.2f}s: {}", delay, exc)
-                    time.sleep(delay)
-                    continue
-                logger.error("Timeout after {} retries: {}", self._max_retries, exc)
-                raise TimeoutError(str(exc)) from exc
+                # A write or read timeout can follow a committed, billable request.
+                raise TimeoutError("Request timed out. Check usage before retrying.") from exc
             except ByCrawlError:
                 raise
             except Exception as exc:
-                raise ByCrawlError(f"Unexpected error: {exc}") from exc
+                raise ByCrawlError("Request failed") from exc
+            else:
+                wait = _response_delay(method, response, attempt, self._max_retries)
+                if wait is None:
+                    return _wrap_success(response)
+                delay = wait
+            logger.warning("Retrying read after {:.2f}s (attempt {})", delay, attempt + 1)
+            time.sleep(delay)
 
-        if last_exc:
-            raise ConnectionError(str(last_exc)) from last_exc
         raise ConnectionError("Request failed after retries")
 
     def close(self) -> None:
@@ -219,6 +261,8 @@ class AsyncTransport:
         max_retries: int = DEFAULT_MAX_RETRIES,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
+        if max_retries < 0:
+            raise ValueError("max_retries must be nonnegative")
         self._api_key = api_key
         self._base_url = base_url.rstrip("/")
         self._max_retries = max_retries
@@ -243,11 +287,8 @@ class AsyncTransport:
         if params:
             params = {k: v for k, v in params.items() if v is not None}
 
-        last_exc: Exception | None = None
-
         for attempt in range(self._max_retries + 1):
             try:
-                logger.debug("Async request {} {} attempt={}", method, path, attempt)
                 response = await self._client.request(
                     method,
                     path,
@@ -255,63 +296,25 @@ class AsyncTransport:
                     json=json,
                     headers=headers,
                 )
-
-                if response.status_code in _RETRYABLE_STATUS_CODES and attempt < self._max_retries:
-                    delay = _backoff_delay(attempt)
-                    if response.status_code == 429:
-                        retry_after = response.headers.get("retry-after")
-                        if retry_after:
-                            delay = max(delay, float(retry_after))
-                    logger.warning(
-                        "Retrying async {} {} status={} delay={:.2f}s",
-                        method, path, response.status_code, delay,
-                    )
-                    await asyncio.sleep(delay)
-                    continue
-
-                _raise_for_status(response)
-
-                try:
-                    data = response.json()
-                except _json.JSONDecodeError as exc:
-                    raise APIError(
-                        "Invalid JSON response", status_code=502
-                    ) from exc
-
-                return ResponseWrapper(
-                    status_code=response.status_code,
-                    data=data,
-                    headers=dict(response.headers),
-                )
-
-            except (AuthenticationError, PermissionError, NotFoundError, RateLimitError,
-                    ServerError, APIError):
-                raise
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                last_exc = exc
-                if attempt < self._max_retries:
-                    delay = _backoff_delay(attempt)
-                    logger.warning("Connection error, retrying in {:.2f}s: {}", delay, exc)
-                    await asyncio.sleep(delay)
-                    continue
-                logger.error("Connection failed after {} retries: {}", self._max_retries, exc)
-                raise ConnectionError(str(exc)) from exc
+                if method.upper() not in _READ_METHODS or attempt >= self._max_retries:
+                    raise ConnectionError("Could not connect to ByCrawl") from exc
+                delay = _backoff_delay(attempt)
             except httpx.TimeoutException as exc:
-                last_exc = exc
-                if attempt < self._max_retries:
-                    delay = _backoff_delay(attempt)
-                    logger.warning("Timeout, retrying in {:.2f}s: {}", delay, exc)
-                    await asyncio.sleep(delay)
-                    continue
-                logger.error("Timeout after {} retries: {}", self._max_retries, exc)
-                raise TimeoutError(str(exc)) from exc
+                # A write or read timeout can follow a committed, billable request.
+                raise TimeoutError("Request timed out. Check usage before retrying.") from exc
             except ByCrawlError:
                 raise
             except Exception as exc:
-                raise ByCrawlError(f"Unexpected error: {exc}") from exc
+                raise ByCrawlError("Request failed") from exc
+            else:
+                wait = _response_delay(method, response, attempt, self._max_retries)
+                if wait is None:
+                    return _wrap_success(response)
+                delay = wait
+            logger.warning("Retrying read after {:.2f}s (attempt {})", delay, attempt + 1)
+            await asyncio.sleep(delay)
 
-        if last_exc:
-            raise ConnectionError(str(last_exc)) from last_exc
         raise ConnectionError("Request failed after retries")
 
     async def close(self) -> None:

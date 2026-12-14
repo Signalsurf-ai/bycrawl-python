@@ -23,6 +23,8 @@ class APIError(ByCrawlError):
 
     status_code: int
     body: dict[str, object] | None
+    refund_unconfirmed: bool
+    retry_after: float | None
 
     def __init__(
         self,
@@ -30,9 +32,13 @@ class APIError(ByCrawlError):
         *,
         status_code: int,
         body: dict[str, object] | None = None,
+        refund_unconfirmed: bool = False,
+        retry_after: float | None = None,
     ) -> None:
         self.status_code = status_code
         self.body = body
+        self.refund_unconfirmed = refund_unconfirmed
+        self.retry_after = retry_after
         super().__init__(message)
 
     def __repr__(self) -> str:
@@ -63,17 +69,20 @@ class NotFoundError(APIError):
 class RateLimitError(APIError):
     """429 - Rate limit or credit limit exceeded."""
 
-    retry_after: float | None
+    reason: str
 
     def __init__(
         self,
         message: str = "Rate limit exceeded",
         *,
         retry_after: float | None = None,
+        reason: str = "unknown",
         **kwargs: object,
     ) -> None:
-        self.retry_after = retry_after
-        super().__init__(message, status_code=429, **kwargs)  # type: ignore[arg-type]
+        self.reason = reason
+        super().__init__(
+            message, status_code=429, retry_after=retry_after, **kwargs  # type: ignore[arg-type]
+        )
 
 
 class ServerError(APIError):

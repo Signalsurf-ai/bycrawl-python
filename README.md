@@ -30,7 +30,7 @@ print(post.data.stats.likes)
 ```python
 # User profile
 user = client.threads.get_user("zuck")
-print(f"{user.data.username} — {user.data.follower_count} followers")
+print(f"{user.data.username} ({user.data.follower_count} followers)")
 
 # Search posts
 results = client.threads.search_posts("AI")
@@ -128,26 +128,60 @@ asyncio.run(main())
 
 ## Rate Limit & Credit Info
 
-Every response includes rate limit and credit usage:
+Inspect rate limits and credit usage when the API returns these headers.
 
 ```python
 resp = client.threads.get_post("DQt-ox3kdE4")
-print(resp.rate_limit.remaining)  # requests left
-print(resp.credit.remaining)      # credits left
+if resp.rate_limit:
+    print(resp.rate_limit.remaining)
+if resp.credit:
+    print(resp.credit.remaining)
 ```
 
 ## Error Handling
 
 ```python
-from bycrawl import ByCrawl, NotFoundError, RateLimitError
+from bycrawl import APIError, NotFoundError, RateLimitError
 
 try:
     client.threads.get_post("invalid")
 except NotFoundError:
     print("Post not found")
 except RateLimitError as e:
-    print(f"Rate limited, retry after {e.retry_after}s")
+    if e.refund_unconfirmed:
+        print("Check the request in Usage before trying again.")
+    elif e.reason == "account":
+        print("Check the account balance in Billing.")
+    elif e.reason == "key":
+        print("Check this key's allowance.")
+    elif e.retry_after is not None:
+        print(f"Wait at least {e.retry_after:g} seconds.")
+    else:
+        print("Check the limit and Usage before retrying.")
+except APIError as e:
+    if e.refund_unconfirmed:
+        print("Verify the refund in Usage.")
+    raise
 ```
+
+### Repeated requests
+
+These rules apply to the updated source. The published 0.6.0 client can retry
+credit denials and read timeouts. Set `max_retries=0` on that version to
+control retries yourself.
+
+Both clients allow two additional attempts by default. Only GET and HEAD
+can retry automatically, after a connection failure, temporary throttling, or
+an eligible 500, 502, 503 or 504. A valid `Retry-After` in seconds or HTTP date
+format is a lower bound. A malformed value or a wait over eight seconds
+returns the error immediately. Check `retry_after` before scheduling another
+attempt. The SDK does not retry a 429 with an unknown cause and no wait hint.
+
+Account and key limits need action before another request. The SDK stops on
+credit cost, receipt or refund headers and after read or write timeouts. A
+timeout can happen after the server accepted the call. Check Usage before
+trying again. Cursor iterators raise `ByCrawlError` on a missing continuation
+or repeated token so they cannot keep requesting the same page.
 
 ## Environment Variable
 

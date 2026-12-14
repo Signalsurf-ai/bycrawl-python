@@ -86,6 +86,38 @@ def _wrap_response(wrapper: ResponseWrapper, cast_to: _ModelT | None = None) -> 
     )
 
 
+def _cursor_page(
+    raw: object,
+    items_key: str,
+    cursor_key: str,
+    has_more_key: str,
+    seen: set[str],
+) -> tuple[list[Any], str | None]:
+    """Check continuation before emitting any items from a repeated page."""
+    if not isinstance(raw, dict):
+        raise ByCrawlError("Invalid pagination response")
+    data = raw.get("data", raw)
+    if not isinstance(data, dict) or not isinstance(data.get(items_key), list):
+        raise ByCrawlError("Invalid pagination response")
+    more = data.get(has_more_key, False)
+    if not isinstance(more, (str, int)):
+        raise ByCrawlError("Invalid pagination flag")
+    if more in (0, "0", "false"):
+        return data[items_key], None
+    if more not in (1, "1", "true"):
+        raise ByCrawlError("Invalid pagination flag")
+    cursor = data.get(cursor_key)
+    if cursor is None or cursor == "":
+        cursor = data.get("next_cursor")
+    if not isinstance(cursor, (str, int)) or isinstance(cursor, bool):
+        raise ByCrawlError("Invalid pagination cursor")
+    token = str(cursor)
+    if not token.strip() or token in seen:
+        raise ByCrawlError("Invalid or repeated pagination cursor")
+    seen.add(token)
+    return data[items_key], token
+
+
 class APIResource:
     """Sync base class for all platform namespaces."""
 
@@ -156,10 +188,13 @@ class APIResource:
         cast_to: _ModelT | None = None,
     ) -> Iterator[Any]:
         """Cursor-based auto-pagination."""
+        initial = params.get(cursor_key)
+        seen = {str(initial)} if initial is not None else set()
         while True:
             wrapper = self._transport.request("GET", path, params=params)
-            data = wrapper.data.get("data", wrapper.data)
-            items = data.get(items_key, [])
+            items, next_cursor = _cursor_page(
+                wrapper.data, items_key, cursor_key, has_more_key, seen
+            )
             for item in items:
                 if cast_to is not None:
                     try:
@@ -168,10 +203,7 @@ class APIResource:
                         raise ByCrawlError(f"Response parsing failed: {exc}") from exc
                 else:
                     yield item
-            if not data.get(has_more_key, False):
-                break
-            next_cursor = data.get(cursor_key) or data.get("next_cursor")
-            if not next_cursor:
+            if next_cursor is None:
                 break
             params = {**params, cursor_key: next_cursor}
 
@@ -310,10 +342,13 @@ class AsyncAPIResource:
         cast_to: _ModelT | None = None,
     ) -> AsyncIterator[Any]:
         """Cursor-based async auto-pagination."""
+        initial = params.get(cursor_key)
+        seen = {str(initial)} if initial is not None else set()
         while True:
             wrapper = await self._transport.request("GET", path, params=params)
-            data = wrapper.data.get("data", wrapper.data)
-            items = data.get(items_key, [])
+            items, next_cursor = _cursor_page(
+                wrapper.data, items_key, cursor_key, has_more_key, seen
+            )
             for item in items:
                 if cast_to is not None:
                     try:
@@ -322,10 +357,7 @@ class AsyncAPIResource:
                         raise ByCrawlError(f"Response parsing failed: {exc}") from exc
                 else:
                     yield item
-            if not data.get(has_more_key, False):
-                break
-            next_cursor = data.get(cursor_key) or data.get("next_cursor")
-            if not next_cursor:
+            if next_cursor is None:
                 break
             params = {**params, cursor_key: next_cursor}
 
