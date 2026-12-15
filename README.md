@@ -15,26 +15,45 @@ pip install bycrawl
 ```python
 from bycrawl import ByCrawl
 
-client = ByCrawl(api_key="sk_byc_...")
-
-# Get a Threads post
-post = client.threads.get_post("DQt-ox3kdE4")
-print(post.data.text)
-print(post.data.stats.likes)
+# Set BYCRAWL_API_KEY in your environment first.
+client = ByCrawl(max_retries=0)
+user = client.threads.get_user("zuck")
+if user.success and not user.queued and user.data is not None:
+    print(user.data.username)
 ```
 
 ## Platform Examples
 
 ### Threads
 
-```python
-# User profile
-user = client.threads.get_user("zuck")
-print(f"{user.data.username} ({user.data.follower_count} followers)")
+This example targets the updated source. The 0.6.0 wheel can reject posts
+with an author username but no author ID, or with unknown engagement counts.
+For that wheel, use the [HTTP examples](https://www.bycrawl.com/en/docs/api-reference/threads)
+to work with post details, batches or search metadata. A parsing error can
+follow a billable success. Check Usage before repeating a request.
 
-# Search posts
-results = client.threads.search_posts("AI")
+```python
+# One successful search costs 3 credits, including an empty response.
+result = client.threads.search_posts("coffee", count=5, search_type="recent")
+if result.queued or not result.success or result.data is None:
+    print("No completed search")
+else:
+    if result.search is None:
+        print("Coverage unknown")
+    elif result.search.partial:
+        print("Incomplete response", result.search.returned_count)
+    for post in result.data:
+        likes = post.stats.likes if post.stats is not None else None
+        print(post.canonical_id, post.dedup_key, likes)
 ```
+
+Both clients keep the list in `result.data`. A partial result can be empty.
+A response with `partial=False` still cannot establish that every public post
+was found. Save available rows and keep the search status with the batch.
+Use a nonempty `dedup_key` to match a post across batches. Preserve rows
+without a key separately. Missing or null engagement counts are `None`.
+A measured zero stays zero. Post authors may have only a username, while a
+standalone user profile still requires an ID.
 
 ### X (Twitter)
 

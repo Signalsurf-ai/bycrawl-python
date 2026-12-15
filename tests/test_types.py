@@ -84,7 +84,8 @@ class TestThreadsTypes:
     def test_threads_post_stats(self):
         s = ThreadsPostStats(likes=10, replies=2)
         assert s.likes == 10
-        assert s.quotes == 0
+        assert s.quotes is None
+        assert ThreadsPostStats(quotes=0).quotes == 0
 
     def test_threads_media(self):
         m = ThreadsMedia(index=0, type="image", url="https://example.com/img.jpg")

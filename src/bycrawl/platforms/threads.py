@@ -5,12 +5,101 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
-from .._resource import APIResource, AsyncAPIResource
+from .._exceptions import ByCrawlError
+from .._http import ResponseWrapper
+from .._resource import APIResource, AsyncAPIResource, _parse_credit, _parse_rate_limit
 from .._types import (
     APIResponse,
     ThreadsPost,
+    ThreadsSearchInfo,
+    ThreadsSearchResponse,
     ThreadsUser,
 )
+
+
+def _flag(value: object) -> bool:
+    if type(value) in (bool, int, str):
+        if value in (True, "true", "1"):
+            return True
+        if value in (False, "false", "0"):
+            return False
+    raise ByCrawlError("Invalid Threads status flag")
+
+
+def _state(raw: dict[str, Any]) -> tuple[bool, bool]:
+    flags = {_flag(raw[key]) for key in ("success", "ok") if key in raw}
+    error = raw.get("error")
+    if error is not None and not isinstance(error, str):
+        raise ByCrawlError("Invalid Threads error field")
+    if raw.get("warning") or raw.get("errors"):
+        raise ByCrawlError("Invalid Threads result status")
+    for key in ("status_code", "statusCode"):
+        code = raw.get(key, 200)
+        if type(code) not in (str, int) or str(code) not in ("0", "200"):
+            raise ByCrawlError("Invalid Threads status code")
+    queued = _flag(raw.get("queued", False))
+    if len(flags) > 1 or (error and True in flags) or (queued and (error or False in flags)):
+        raise ByCrawlError("Inconsistent Threads result status")
+    return not (error or False in flags), queued
+
+
+def _search_response(wrapper: ResponseWrapper, count: int | None) -> ThreadsSearchResponse:
+    """Preserve the sibling search object while keeping .data as a list of posts."""
+    raw = wrapper.data
+    outer = raw if isinstance(raw, dict) else {}
+    success, queued = _state(outer)
+    try:
+        result = ThreadsSearchResponse(
+            success=success,
+            queued=queued,
+            error=outer.get("error"),
+            credit=_parse_credit(wrapper.headers),
+            rate_limit=_parse_rate_limit(wrapper.headers),
+        )
+        if not success or queued:
+            return result
+
+        page = outer.get("data", raw)
+        if "data" in outer and "posts" in outer:
+            raise ByCrawlError("Ambiguous Threads search page")
+        if isinstance(page, dict):
+            if page is not raw and _state(page) != (True, False):
+                raise ByCrawlError("Invalid nested Threads search status")
+            rows = page.get("posts")
+        else:
+            rows = page
+        expected = count if count is not None else 10
+        if not isinstance(rows, list) or len(rows) > expected:
+            raise ByCrawlError("Invalid Threads search page")
+
+        summary = outer.get("search")
+        if isinstance(page, dict) and page is not raw and "search" in page:
+            if "search" in outer:
+                raise ByCrawlError("Ambiguous Threads search summary")
+            summary = page["search"]
+        if summary is not None:
+            info = ThreadsSearchInfo.model_validate(summary)
+            if (
+                info.requested_count != expected
+                or info.returned_count != len(rows)
+                or info.partial != (info.reason is not None)
+            ):
+                raise ByCrawlError("Inconsistent Threads search summary")
+            result.search = info
+
+        posts = []
+        for row in rows:
+            if not isinstance(row, dict) or _state(row) != (True, False):
+                raise ByCrawlError("Invalid Threads search entry")
+            post = ThreadsPost.model_validate(row)
+            if not post.id or post.id.strip() != post.id:
+                raise ByCrawlError("Invalid Threads post ID")
+            posts.append(post)
+        result.data = posts
+        return result
+    except (TypeError, ValueError, OverflowError):
+        # Validation errors can include post contents or a raw header.
+        raise ByCrawlError("Invalid Threads search response") from None
 
 
 class Threads(APIResource):
@@ -35,18 +124,13 @@ class Threads(APIResource):
         count: int | None = None,
         search_type: str | None = None,
         cursor: str | None = None,
-    ) -> APIResponse[list[ThreadsPost]]:
-        return self._get_list(
+    ) -> ThreadsSearchResponse:
+        raw = self._transport.request(
+            "GET",
             "/threads/posts/search",
-            params={
-                "q": q,
-                "count": count,
-                "search_type": search_type,
-                "cursor": cursor,
-            },
-            items_key="posts",
-            cast_to=ThreadsPost,
+            params={"q": q, "count": count, "search_type": search_type, "cursor": cursor},
         )
+        return _search_response(raw, count)
 
     def get_post_replies(self, post_id: str) -> APIResponse[dict[str, Any]]:
         """Get direct replies to a Threads post.
@@ -154,18 +238,13 @@ class AsyncThreads(AsyncAPIResource):
         count: int | None = None,
         search_type: str | None = None,
         cursor: str | None = None,
-    ) -> APIResponse[list[ThreadsPost]]:
-        return await self._get_list(
+    ) -> ThreadsSearchResponse:
+        raw = await self._transport.request(
+            "GET",
             "/threads/posts/search",
-            params={
-                "q": q,
-                "count": count,
-                "search_type": search_type,
-                "cursor": cursor,
-            },
-            items_key="posts",
-            cast_to=ThreadsPost,
+            params={"q": q, "count": count, "search_type": search_type, "cursor": cursor},
         )
+        return _search_response(raw, count)
 
     async def get_post_replies(self, post_id: str) -> APIResponse[dict[str, Any]]:
         """Get direct replies to a Threads post.

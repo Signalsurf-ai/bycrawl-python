@@ -8,7 +8,7 @@ new fields returned by the API won't break existing code.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
@@ -91,23 +91,33 @@ class PaginatedData(_Base, Generic[T]):
 # ---------------------------------------------------------------------------
 
 
-class ThreadsUser(_Base):
-    id: str
+class _ThreadsProfile(_Base):
     username: str
     full_name: str | None = None
     profile_pic: str | None = None
     bio: str | None = None
-    is_verified: bool = False
+    is_verified: bool | None = None
     follower_count: int | None = None
     following_count: int | None = None
 
 
+class ThreadsUser(_ThreadsProfile):
+    """A profile lookup requires an ID even when a post can omit the author's ID."""
+
+    id: str
+    is_verified: bool | None = False
+
+
+class ThreadsPostAuthor(_ThreadsProfile):
+    id: None = None
+
+
 class ThreadsPostStats(_Base):
-    likes: int = 0
-    replies: int = 0
-    quotes: int = 0
-    reposts: int = 0
-    shares: int = 0
+    likes: int | None = None
+    replies: int | None = None
+    quotes: int | None = None
+    reposts: int | None = None
+    shares: int | None = None
 
 
 class ThreadsMedia(_Base):
@@ -121,14 +131,40 @@ class ThreadsMedia(_Base):
 class ThreadsPost(_Base):
     id: str
     code: str | None = None
+    canonical_id: str | None = None
+    dedup_key: str | None = None
     text: str | None = None
-    user: ThreadsUser | None = None
+    user: ThreadsUser | ThreadsPostAuthor | None = None
     media: list[ThreadsMedia] = []
     stats: ThreadsPostStats | None = None
     created_at: str | None = None
     views: int | None = None
-    is_reply: bool = False
+    is_reply: bool | None = False
     reply_to: Any | None = None
+
+    # Preserve access to the wire names previously available as extra fields.
+    @property
+    def canonicalId(self) -> str | None:
+        return self.canonical_id
+
+    @property
+    def dedupKey(self) -> str | None:
+        return self.dedup_key
+
+
+class ThreadsSearchInfo(BaseModel):
+    """Only the public Gateway search fields belong in the summary."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, strict=True)
+
+    partial: bool
+    requested_count: int = Field(ge=1, le=200)
+    returned_count: int = Field(ge=0, le=200)
+    reason: Literal["incomplete_results"] | None = None
+
+
+class ThreadsSearchResponse(APIResponse[list[ThreadsPost]]):
+    search: ThreadsSearchInfo | None = None
 
 
 # ---------------------------------------------------------------------------
