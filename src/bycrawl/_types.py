@@ -102,9 +102,9 @@ class _ThreadsProfile(_Base):
 
 
 class ThreadsUser(_ThreadsProfile):
-    """A profile lookup requires an ID even when a post can omit the author's ID."""
+    """Profile results always include the ID field, which may be null."""
 
-    id: str
+    id: str | None
     is_verified: bool | None = False
 
 

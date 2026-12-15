@@ -17,9 +17,10 @@ from bycrawl import ByCrawl
 
 # Set BYCRAWL_API_KEY in your environment first.
 client = ByCrawl(max_retries=0)
-user = client.threads.get_user("zuck")
-if user.success and not user.queued and user.data is not None:
-    print(user.data.username)
+# One successful first batch costs 2 credits. Use a username.
+page = client.threads.get_user_posts("zuck")
+if page.success and not page.queued and page.data is not None:
+    print(len(page.data["posts"]))
 ```
 
 ## Platform Examples
@@ -28,6 +29,7 @@ if user.success and not user.queued and user.data is not None:
 
 This example targets the updated source. The 0.6.0 wheel can reject posts
 with an author username but no author ID, or with unknown engagement counts.
+That wheel can also reject a profile with a null ID.
 For that wheel, use the [HTTP examples](https://www.bycrawl.com/en/docs/api-reference/threads)
 to work with post details, batches or search metadata. A parsing error can
 follow a billable success. Check Usage before repeating a request.
@@ -53,7 +55,11 @@ was found. Save available rows and keep the search status with the batch.
 Use a nonempty `dedup_key` to match a post across batches. Preserve rows
 without a key separately. Missing or null engagement counts are `None`.
 A measured zero stays zero. Post authors may have only a username, while a
-standalone user profile still requires an ID.
+standalone profile includes an ID field that can be null.
+
+Use 1 to 25 results for `top` and 1 to 200 for `recent`. Both clients
+accept a count as an integer or a short string of decimal digits. An invalid
+count, blank keyword, invalid sort or cursor fails before the network call.
 
 ### X (Twitter)
 

@@ -17,6 +17,26 @@ from .._types import (
 )
 
 
+def _search_count(
+    q: str, count: int | str | None, search_type: str | None, cursor: str | None
+) -> int | None:
+    """Validate before a metered read, including numeric values from CLI options."""
+    if not isinstance(q, str) or not q.strip():
+        raise ValueError("Threads post search requires a keyword")
+    if search_type not in (None, "top", "recent"):
+        raise ValueError("Threads search_type must be top or recent")
+    if cursor is not None:
+        raise ValueError("Threads post search does not support cursor pagination")
+    if count is None:
+        return None
+    if isinstance(count, str) and count.isascii() and count.isdecimal() and len(count) <= 10:
+        count = int(count)
+    limit = 200 if search_type == "recent" else 25
+    if type(count) is not int or not 1 <= count <= limit:
+        raise ValueError(f"Threads post count must be an integer from 1 to {limit}")
+    return count
+
+
 def _flag(value: object) -> bool:
     if type(value) in (bool, int, str):
         if value in (True, "true", "1"):
@@ -121,14 +141,15 @@ class Threads(APIResource):
         self,
         q: str,
         *,
-        count: int | None = None,
+        count: int | str | None = None,
         search_type: str | None = None,
         cursor: str | None = None,
     ) -> ThreadsSearchResponse:
+        count = _search_count(q, count, search_type, cursor)
         raw = self._transport.request(
             "GET",
             "/threads/posts/search",
-            params={"q": q, "count": count, "search_type": search_type, "cursor": cursor},
+            params={"q": q, "count": count, "search_type": search_type},
         )
         return _search_response(raw, count)
 
@@ -235,14 +256,15 @@ class AsyncThreads(AsyncAPIResource):
         self,
         q: str,
         *,
-        count: int | None = None,
+        count: int | str | None = None,
         search_type: str | None = None,
         cursor: str | None = None,
     ) -> ThreadsSearchResponse:
+        count = _search_count(q, count, search_type, cursor)
         raw = await self._transport.request(
             "GET",
             "/threads/posts/search",
-            params={"q": q, "count": count, "search_type": search_type, "cursor": cursor},
+            params={"q": q, "count": count, "search_type": search_type},
         )
         return _search_response(raw, count)
 

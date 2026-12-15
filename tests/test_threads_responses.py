@@ -95,7 +95,15 @@ async def test_batch_and_detail_do_not_invent_counts(call, path):
     assert post.user.id == "45" and post.user.is_verified is None
 
 
-async def test_profile_identity_still_required(call):
+async def test_verified_username_can_lack_a_numeric_profile_id(call):
+    user = {"id": None, "username": "example", "isVerified": None, "followerCount": 0}
+    result = await call(user, "/users/example")
+    assert result.success and result.credit.used == 20
+    assert result.data.id is None and result.data.is_verified is None
+    assert result.data.username == "example" and result.data.follower_count == 0
+
+
+async def test_profile_requires_id_field_even_if_null(call):
     with pytest.raises(ByCrawlError):
         await call({"username": "example"}, "/users/example")
     with pytest.raises(ValidationError):
@@ -183,3 +191,65 @@ async def test_malformed_header_is_redacted(call):
     with pytest.raises(ByCrawlError, match="Threads") as ex:
         await call({"posts": []}, headers={"x-credit-used": "PRIVATE_CONTENT"})
     assert "PRIVATE_CONTENT" not in str(ex.value)
+
+
+@pytest.mark.parametrize("sdk", ["client", "async_client"])
+@pytest.mark.parametrize("count", ["2", "0002", 2])
+async def test_numeric_count_is_normalized_before_charging(sdk, count, request, mock_api):
+    client = request.getfixturevalue(sdk)
+    route = mock_api.get("/threads/posts/search").mock(
+        return_value=httpx.Response(200, json={"posts": [ROW], "search": INFO})
+    )
+    try:
+        call = client.threads.search_posts("example", count=count)
+        value = await call if isawaitable(call) else call
+        assert value.search.requested_count == 2
+        assert route.call_count == 1
+        assert route.calls[0].request.url.params["count"] == "2"
+    finally:
+        close = client.close()
+        if isawaitable(close):
+            await close
+
+
+@pytest.mark.parametrize("sdk", ["client", "async_client"])
+@pytest.mark.parametrize("params", [
+    {"count": True}, {"count": 0}, {"count": "0"}, {"count": "10x"},
+    {"count": 26}, {"count": 26, "search_type": "top"}, {"count": 201, "search_type": "recent"},
+    {"count": -1}, {"count": 1.5}, {"count": "1" * 5000},
+    {"cursor": "next"}, {"search_type": "invalid"}, {"q": ""}, {"q": " \t "},
+])
+async def test_bad_search_options_never_dispatch(sdk, params, request, mock_api):
+    client = request.getfixturevalue(sdk)
+    try:
+        with pytest.raises(ValueError):
+            value = client.threads.search_posts(**{"q": "example", **params})
+            if isawaitable(value):
+                await value
+        assert mock_api.calls.call_count == 0
+    finally:
+        close = client.close()
+        if isawaitable(close):
+            await close
+
+
+@pytest.mark.parametrize("sdk", ["client", "async_client"])
+@pytest.mark.parametrize("sort,count", [(None, None), ("top", 25), ("recent", 200)])
+async def test_gateway_search_limits(sdk, sort, count, request, mock_api):
+    client = request.getfixturevalue(sdk)
+    expected = count if count is not None else 10
+    page = {"posts": [ROW], "search": {**INFO, "requestedCount": expected}}
+    route = mock_api.get("/threads/posts/search").mock(return_value=httpx.Response(200, json=page))
+    try:
+        value = client.threads.search_posts("example", count=count, search_type=sort)
+        result = await value if isawaitable(value) else value
+        assert result.search.requested_count == expected
+        params = {"q": "example"}
+        if sort is not None:
+            params.update(count=str(count), search_type=sort)
+        assert route.call_count == 1
+        assert dict(route.calls[0].request.url.params) == params
+    finally:
+        close = client.close()
+        if isawaitable(close):
+            await close
