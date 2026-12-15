@@ -57,12 +57,26 @@ print(user.data.follower_count)
 ### TikTok
 
 ```python
-video = client.tiktok.get_video("7123456789")
-user = client.tiktok.get_user("khaby.lame")
-
-# Browse trending
-trending = client.tiktok.get_categories()
+# This example makes one real request. A successful list costs 2 credits.
+result = client.tiktok.get_user_videos("khaby.lame", count=2)
+if result.queued:
+    print("Request pending")
+elif not result.success or result.data is None:
+    print("Request failed")
+elif not result.data:
+    print("No videos returned")
+else:
+    for clip in result.data:
+        print(clip.id, clip.duration)
 ```
+
+This example uses the updated source. The 0.6.0 release may parse the list
+incorrectly. A completed profile video request returns a list of `TikTokVideo` objects in
+`result.data`, including an empty list when the profile has no returned videos.
+Pass a count from 1 to 50 (default 30). For a single clip use
+`client.tiktok.get_video(video_id)`. The public Gateway returns text for
+`author` and `music`. The SDK also accepts older object forms and missing fields.
+The async client exposes the same results with `await`.
 
 ### Reddit
 
@@ -75,10 +89,10 @@ posts = client.reddit.get_subreddit_posts("python", sort="hot")
 
 ```python
 company = client.linkedin.get_company("google")
-jobs = client.linkedin.search_jobs(query="software engineer", location="Taiwan")
+jobs = client.linkedin.search_jobs(q="software engineer", location="Taiwan")
 
 # Auto-paginate jobs
-for job in client.linkedin.iter_search_jobs(query="data scientist"):
+for job in client.linkedin.iter_search_jobs(q="data scientist"):
     print(job.title, job.location)
 ```
 
