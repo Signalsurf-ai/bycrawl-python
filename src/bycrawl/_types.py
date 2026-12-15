@@ -323,6 +323,15 @@ class LinkedInUser(_Base):
 
 class TikTokVideo(_Base):
     id: str | None = None
+    author_id: str | None = None
+    title: str | None = None
+    url: str | None = None
+    thumbnail: str | None = None
+    views: int | None = None
+    likes: int | None = None
+    comments: int | None = None
+    shares: int | None = None
+    saves: int | None = None
     description: str | None = None
     created_at: str | None = None
     author: str | dict[str, Any] | None = None

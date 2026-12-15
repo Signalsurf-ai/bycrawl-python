@@ -59,8 +59,15 @@ print(user.data.follower_count)
 ```python
 # This example makes one real request. A successful list costs 2 credits.
 result = client.tiktok.get_user_videos("khaby.lame", count=2)
-for clip in result.data or []:
-    print(clip.id, clip.duration)
+if result.queued:
+    print("Request pending")
+elif not result.success or result.data is None:
+    print("Request failed")
+elif not result.data:
+    print("No videos returned")
+else:
+    for clip in result.data:
+        print(clip.id, clip.duration)
 ```
 
 This example uses the updated source. The 0.6.0 release may parse the list
@@ -82,10 +89,10 @@ posts = client.reddit.get_subreddit_posts("python", sort="hot")
 
 ```python
 company = client.linkedin.get_company("google")
-jobs = client.linkedin.search_jobs(query="software engineer", location="Taiwan")
+jobs = client.linkedin.search_jobs(q="software engineer", location="Taiwan")
 
 # Auto-paginate jobs
-for job in client.linkedin.iter_search_jobs(query="data scientist"):
+for job in client.linkedin.iter_search_jobs(q="data scientist"):
     print(job.title, job.location)
 ```
 
