@@ -325,12 +325,12 @@ class TikTokVideo(_Base):
     id: str | None = None
     description: str | None = None
     created_at: str | None = None
-    author: dict[str, Any] | None = None
+    author: str | dict[str, Any] | None = None
     stats: dict[str, Any] | None = None
-    music: dict[str, Any] | None = None
+    music: str | dict[str, Any] | None = None
     video_url: str | None = None
     cover_url: str | None = None
-    duration: int | None = None
+    duration: int | float | None = None
 
 
 class TikTokUser(_Base):

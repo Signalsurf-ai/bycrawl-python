@@ -57,12 +57,19 @@ print(user.data.follower_count)
 ### TikTok
 
 ```python
-video = client.tiktok.get_video("7123456789")
-user = client.tiktok.get_user("khaby.lame")
-
-# Browse trending
-trending = client.tiktok.get_categories()
+# This example makes one real request. A successful list costs 2 credits.
+result = client.tiktok.get_user_videos("khaby.lame", count=2)
+for clip in result.data or []:
+    print(clip.id, clip.duration)
 ```
+
+This example uses the updated source. The 0.6.0 release may parse the list
+incorrectly. A completed profile video request returns a list of `TikTokVideo` objects in
+`result.data`, including an empty list when the profile has no returned videos.
+Pass a count from 1 to 50 (default 30). For a single clip use
+`client.tiktok.get_video(video_id)`. The public Gateway returns text for
+`author` and `music`. The SDK also accepts older object forms and missing fields.
+The async client exposes the same results with `await`.
 
 ### Reddit
 
